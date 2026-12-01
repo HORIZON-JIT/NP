@@ -2304,6 +2304,12 @@ tr.neon-row td.td-name{animation:neonText .8s ease-out;}
     <div id="admin-goals" class="dx-goal-admin"></div>
     <span class="admin-status" id="admin-goals-status"></span>
   </section>
+  <section class="admin-card" id="admin-ot-exclude-section" style="margin-top:14px;">
+    <h2>残業集計の対象者</h2>
+    <div class="admin-note" style="margin-bottom:10px;">チェックを外した人は、ダッシュボード（月次・年次・KPI）の残業時間の合計・平均・グラフに含めません。個人ごとの表示（管理者サマリー・36協定チェック・個人レポート）にはそのまま出ます。変更すると即保存され、全員の画面に反映されます。</div>
+    <div id="admin-ot-exclude" class="dx-goal-admin"></div>
+    <span class="admin-status" id="admin-ot-exclude-status"></span>
+  </section>
   <section class="admin-card" id="admin-kpi-section" style="margin-top:14px;display:none;">
     <h2>KPI（月次の工数目標）</h2>
     <div class="admin-note" style="margin-bottom:10px;">ダッシュボード（月次）の「KPI 達成状況」に表示します。全員の1か月（月期）の工数合計（通常＋残業）を目標以下に収めるのが狙いです。各KPIに紐づける中分類を選んでください。変更すると即保存されます。</div>
@@ -2796,8 +2802,15 @@ function _normKpis(list) {
 function _kpiHoursItems() { return KPIS.filter(k => k.kind !== 'ot'); }
 function _kpiOtItem() { return KPIS.find(k => k.kind === 'ot') || null; }
 // KPI は日報に入力した時間をそのまま合計する（退勤時刻による補正はしない）
-// 部署設定 kpiOtExcludeAuthors に入れた担当者は、残業時間 KPI の集計からだけ外す（工数 KPI には含める）
-function _kpiAuthors(d, forOt) { const ex = forOt ? (DEPARTMENT_CONFIG.kpiOtExcludeAuthors || []) : []; return Object.keys(d || {}).filter(a => a !== '_leaveMap' && a !== 'ヘルプ' && !ex.includes(a) && Array.isArray(d[a])); }
+// 残業時間の集計（月次・年次・KPI の合計／平均／グラフ）から外す担当者。管理タブ「残業集計の対象者」で選び、Firebase マスタ(otExclude)に保存。
+// 初期値は部署設定 otExcludeAuthors（旧 kpiOtExcludeAuthors）。個人ごとの表示（管理者サマリー・36協定チェック・個人レポート）は外さない
+const OT_EXCLUDE_KEY = LS_NS + '__otExclude__';
+function _normOtExclude(v) { return Array.isArray(v) ? [...new Set(v.filter(a => typeof a === 'string' && a))] : (DEPARTMENT_CONFIG.otExcludeAuthors || DEPARTMENT_CONFIG.kpiOtExcludeAuthors || []).slice(); }
+let OT_EXCLUDE = (() => { try { return _normOtExclude(JSON.parse(localStorage.getItem(OT_EXCLUDE_KEY) || 'null')); } catch(e) { return _normOtExclude(null); } })();
+function applyOtExclude(v) { OT_EXCLUDE = _normOtExclude(v); try { localStorage.setItem(OT_EXCLUDE_KEY, JSON.stringify(OT_EXCLUDE)); } catch(e) {} }
+function otExcluded(a) { return OT_EXCLUDE.includes(a); }
+// ※ _kpiAuthors は月次AI分析の GAS でも使うので、OT_EXCLUDE が無い環境でも動くようにする
+function _kpiAuthors(d, forOt) { const ex = forOt ? (typeof OT_EXCLUDE !== 'undefined' ? OT_EXCLUDE : (DEPARTMENT_CONFIG.otExcludeAuthors || DEPARTMENT_CONFIG.kpiOtExcludeAuthors || [])) : []; return Object.keys(d || {}).filter(a => a !== '_leaveMap' && a !== 'ヘルプ' && !ex.includes(a) && Array.isArray(d[a])); }
 // 担当者別の残業（日報の残業欄の合計）。形は _otByAuthor と同じ {担当者: {n, ot}}
 function _kpiOtByAuthor(d) {
   const out = {};
@@ -2886,7 +2899,7 @@ async function saveMasterCatsToFirebase(cats) {
     updatedBy: firebaseUser ? firebaseUser.email : ''
   }, {merge:true});
   // taskMap はmerge:trueだと削除したキーが残るため、update でフィールドごと置き換える
-  await fdb.collection(MASTER_DOC_COLLECTION).doc(MASTER_DOC_ID).update({taskMap: TASK_MAP, goals: GOALS, kpis: KPIS});
+  await fdb.collection(MASTER_DOC_COLLECTION).doc(MASTER_DOC_ID).update({taskMap: TASK_MAP, goals: GOALS, kpis: KPIS, otExclude: OT_EXCLUDE});
   return true;
 }
 
@@ -2937,6 +2950,8 @@ async function loadMasterFromFirebase(force = false) {
     const cats = Array.isArray(data.cats) ? data.cats : [];
     if (cats.length) applyMasterCats(cats);
     if (data.goals && typeof data.goals === 'object') { applyGoals(data.goals); renderAdminGoals(); }
+    if (Array.isArray(data.otExclude) && JSON.stringify(data.otExclude) !== JSON.stringify(OT_EXCLUDE)) { applyOtExclude(data.otExclude); _renderCache.monthly = _renderCache.yearly = null; }
+    renderAdminOtExclude();
     if (Array.isArray(data.kpis)) { applyKpis(data.kpis); renderAdminKpis(); if (_dashTab === 'kpi') renderKpiDash(); }
     if (data.taskMap && typeof data.taskMap === 'object' && Object.keys(data.taskMap).length) {
       applyTaskMap(data.taskMap);
@@ -2964,6 +2979,7 @@ async function writeMasterSub(mainCd, sub) {
 
 function renderAdminMasters() {
   renderAdminGoals();
+  renderAdminOtExclude();
   renderAdminKpis();
   const catList = document.getElementById('admin-cat-list');
   const subList = document.getElementById('admin-sub-list');
@@ -7931,7 +7947,7 @@ function _goalValues() {
   const R = DEPARTMENT_CONFIG.rules;
   const pg = ctx.otProg || ec;   // 残業の見込は残業の締めの月期の進み具合で
   const proj = (pg.inProgress && pg.workElapsed > 0 && pg.workTotal > pg.workElapsed) ? pg.workTotal / pg.workElapsed : 1;
-  const people = Object.keys(ctx.cur || {}).filter(a => Object.keys((ec.leaveMap || {})[a] || {}).length || (ctx.otProg && Object.keys(((ctx.otRaw || {})._leaveMap || {})[a] || {}).length));
+  const people = Object.keys(ctx.cur || {}).filter(a => !otExcluded(a)).filter(a => Object.keys((ec.leaveMap || {})[a] || {}).length || (ctx.otProg && Object.keys(((ctx.otRaw || {})._leaveMap || {})[a] || {}).length));
   const otAvg = people.length ? people.reduce((t, a) => t + ctx.cur[a].ot * proj, 0) / people.length : null;
   let filled = 0, miss = 0;
   people.forEach(a => { filled += Object.keys(ec.leaveMap[a] || {}).length; miss += (ec.missing || {})[a] || 0; });
@@ -8002,6 +8018,22 @@ function _confetti(host) {
 }
 
 // 管理タブ: チーム目標の設定
+// 管理タブ: 残業集計の対象者（チェックを外した人は、月次・年次・KPI の残業の合計／平均／グラフに含めない）
+function renderAdminOtExclude() {
+  const el = document.getElementById('admin-ot-exclude');
+  if (!el) return;
+  const list = [...new Set(getAuthorList().concat(OT_EXCLUDE))].filter(a => a && a !== 'ヘルプ');
+  el.innerHTML = list.map(a => `<label class="dx-goal-adm" style="min-width:0;"><input type="checkbox" ${otExcluded(a) ? '' : 'checked'} data-a="${escHtml(a)}" onchange="setOtExclude(this.dataset.a, !this.checked)"><span class="nm">${escHtml(a)}</span></label>`).join('');
+}
+async function setOtExclude(a, excluded) {
+  applyOtExclude(excluded ? OT_EXCLUDE.concat([a]) : OT_EXCLUDE.filter(x => x !== a));
+  _renderCache.monthly = _renderCache.yearly = null;
+  const st = document.getElementById('admin-ot-exclude-status');
+  try {
+    if (firebaseConfigured()) await seedMasterToFirebase();
+    if (st) { st.textContent = '保存しました'; setTimeout(() => { st.textContent = ''; }, 2000); }
+  } catch(e) { if (st) st.textContent = '保存に失敗しました: ' + e.message; }
+}
 function renderAdminGoals() {
   const el = document.getElementById('admin-goals'), sec = document.getElementById('admin-goal-section');
   if (!el) return;
@@ -9426,7 +9458,8 @@ function renderMgrSummary() {
   // KPI: 前月期比
   const d = document.getElementById('ms-ot-diff');
   if (d && ctx.prev) {
-    const curT = Object.values(ctx.cur).reduce((t, x) => t + x.ot, 0), prevT = Object.values(ctx.prev).reduce((t, x) => t + x.ot, 0);
+    const sumOt = m => Object.keys(m).filter(a => !otExcluded(a)).reduce((t, a) => t + m[a].ot, 0);
+    const curT = sumOt(ctx.cur), prevT = sumOt(ctx.prev);
     const df = curT - prevT;
     d.innerHTML = `前月期比 <span class="${df > 0.05 ? 't-crit' : df < -0.05 ? 't-ok' : ''}">${df > 0 ? '▲ +' : df < 0 ? '▼ ' : ''}${df.toFixed(1)}h</span>`;
   } else if (d) d.textContent = '';
@@ -9911,9 +9944,11 @@ async function renderMonthlyDash(silent) {
         otAgg[a] = v; totalOT += v;
       });
     } else allAuthors.forEach(a=>{ otAgg[a] = otByAuthor[a]||0; });
+    // 残業の合計・平均・グラフは「残業集計の対象者」だけ
+    totalOT = [...otAuthorsM].filter(a=>!otExcluded(a)).reduce((s,a)=>s+(otAgg[a]||0),0);
     const personsM = allAuthors.size;
-    const personsMExHelp = [...otAuthorsM].filter(a=>a!=='ヘルプ').length;
-    const totalOTExHelpM = [...otAuthorsM].filter(a=>a!=='ヘルプ').reduce((s,a)=>s+(otAgg[a]||0),0);
+    const personsMExHelp = [...otAuthorsM].filter(a=>a!=='ヘルプ'&&!otExcluded(a)).length;
+    const totalOTExHelpM = [...otAuthorsM].filter(a=>a!=='ヘルプ'&&!otExcluded(a)).reduce((s,a)=>s+(otAgg[a]||0),0);
     const avgPerPerson = personsMExHelp>0 ? totalOTExHelpM/personsMExHelp : 0;
     // 全員合計の平均（日次ベース：totalOTをそのまま表示）
     const avgTotal = totalOT; // 月期1期分の全員合計
@@ -9956,7 +9991,7 @@ async function renderMonthlyDash(silent) {
     // 残業棒グラフ（強化版）：ヘルプを除外
     const otData={};
     otAuthorsM.forEach(a=>{
-      if(a==='ヘルプ') return;
+      if(a==='ヘルプ'||otExcluded(a)) return;
       otData[a]=[{cdSub:'_ot',hoursNormal:normalByAuthor[a]||0,hoursOT:otAgg[a]||0}];
     });
     requestAnimationFrame(()=>renderOTBarEnhanced(otData,'monthly-ot-canvas','monthly-ot-empty',avgPerPerson,0));
@@ -10102,7 +10137,7 @@ async function renderYearlyDash(silent) {
     const yearByAuthor = {};
     const monthOT = [];   // 表示順: 10,11,12,1,2,...,9
     let totalN=0, totalOT=0, activeMonths=0, yearTotalDays=0;
-    const personSet = new Set();
+    const personSet = new Set(), otPersonSet = new Set();
 
     const periodSub = fiscalPeriods.map(() => ({}));
     const personMonth = {};   // 36協定チェック用: {担当: [期ごとの残業h ×12]}   // 中分類別 工数推移用: 期ごとの {cdSub: h}
@@ -10155,15 +10190,14 @@ async function renderYearlyDash(silent) {
         }
 
         totalN  += aN;
-        totalOT += aOT;
         mN  += aN;
-        mOT += aOT;
+        if (!otExcluded(a)) { totalOT += aOT; mOT += aOT; otPersonSet.add(a); }   // 残業の合計・推移は「残業集計の対象者」だけ
         if (a !== 'ヘルプ') {
           if (!personMonth[a]) personMonth[a] = fiscalPeriods.map(() => 0);
           personMonth[a][idx] += aOT;
         }
       });
-      monthOT.push({year,month, totalOT:mOT, persons:allAuthors.size});
+      monthOT.push({year,month, totalOT:mOT, persons:[...allAuthors].filter(a=>!otExcluded(a)).length});
     });
 
     // 残業だけ別の締めのときは、残業（タイル・推移・36協定）を残業の締めの月期で数え直す
@@ -10179,15 +10213,15 @@ async function renderYearlyDash(silent) {
       Object.keys(personMonth).forEach(a => delete personMonth[a]);
       fiscalPeriods.forEach((_, idx) => {
         const po = _periodOT(otAllData[idx]); let mOT = 0;
-        Object.entries(po).forEach(([a, v]) => { mOT += v; if (a !== 'ヘルプ') { if (!personMonth[a]) personMonth[a] = fiscalPeriods.map(() => 0); personMonth[a][idx] += v; } });
+        Object.entries(po).forEach(([a, v]) => { if (!otExcluded(a)) mOT += v; if (a !== 'ヘルプ') { if (!personMonth[a]) personMonth[a] = fiscalPeriods.map(() => 0); personMonth[a][idx] += v; } });
         if (monthOT[idx]) monthOT[idx].totalOT = mOT;
         totalOT += mOT;
       });
     }
     { const ys = document.getElementById('yearly-ot-sub'); if (ys && otRuleToggleOn()) ys.textContent = `全担当合計 ｜ 棒=残業 ｜ 破線=月平均 ｜ 折線=累計平均 ｜ グレー=前年 ｜ ${otRuleLabel()}`; }
-    const persons = personSet.size;
+    const persons = personSet.size, otPersons = otPersonSet.size;
     const avgMonthOTTotal  = activeMonths>0 ? totalOT/activeMonths : 0;   // 全員合計の月平均
-    const avgMonthOTPerson = (activeMonths>0&&persons>0) ? totalOT/activeMonths/persons : 0; // 1人1ヶ月平均
+    const avgMonthOTPerson = (activeMonths>0&&otPersons>0) ? totalOT/activeMonths/otPersons : 0; // 1人1ヶ月平均
 
     document.getElementById('ys-persons').textContent         = persons||0;
     document.getElementById('ys-normal').textContent          = totalN.toFixed(2)+'h';
@@ -10211,6 +10245,7 @@ async function renderYearlyDash(silent) {
         const allAuthors = new Set([...Object.keys(d).filter(k=>k!=='_days'&&k!=='_leaveMap'), ...Object.keys(leaveMap)]);
         let mOT = 0;
         allAuthors.forEach(a=>{
+          if (otExcluded(a)) return;
           if (a === 'ヘルプ') {
             (d[a]||[]).forEach(r=>{ mOT += r.hoursOT||0; });
           } else {
@@ -10237,7 +10272,7 @@ async function renderYearlyDash(silent) {
       month: d.month,
       totalOT: monthOT[i]?.persons > 0 ? d.totalOT / monthOT[i].persons : 0
     })) : null;
-    const avgMonthOTperson = (activeMonths>0&&persons>0) ? totalOT/activeMonths/persons : 0;
+    const avgMonthOTperson = (activeMonths>0&&otPersons>0) ? totalOT/activeMonths/otPersons : 0;
     requestAnimationFrame(()=>renderYearlyOTLine(monthOTperson,'yearly-ot-person-canvas','yearly-ot-person-empty',avgMonthOTperson,prevMonthOTperson,10));
     // 全担当集計縦棒グラフ（大分類別）
     requestAnimationFrame(()=>{ renderCatBar(yearByAuthorFlat,'yearly-cat-canvas','yearly-cat-empty'); renderSubList(yearByAuthorFlat,'yearly-sub-list'); });
@@ -10255,8 +10290,9 @@ async function renderYearlyDash(silent) {
         const c = otAllData[i], pv = otPrevAllData[i];   // 残業は残業の締めの月期
         if (!c || !Object.keys(c._leaveMap || {}).length) return;
         n++;
-        curOT += Object.values(_otByAuthor(c)).reduce((t, x) => t + x.ot, 0);
-        prevOT += Object.values(_otByAuthor(pv)).reduce((t, x) => t + x.ot, 0);
+        const sumOt = m => Object.keys(m).filter(a => !otExcluded(a)).reduce((t, a) => t + m[a].ot, 0);
+        curOT += sumOt(_otByAuthor(c));
+        prevOT += sumOt(_otByAuthor(pv));
       });
       if (diffEl) {
         const df = curOT - prevOT;
