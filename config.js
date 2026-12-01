@@ -18,8 +18,9 @@ window.DEPARTMENT_CONFIG_OVERRIDE = {
   // 月期の締め: 月末締め（当月1日〜月末。過去分も含めてすべて）。
   // otToggle=true でダッシュボードに「残業の締め 月末／15日」の切替ボタンを出す（残業の集計だけ・端末ごと）
   periodRule: { monthEnd: true, otToggle: true },
-  // KPI の「残業時間」の集計から外す担当者（工数の KPI には含める）
-  kpiOtExcludeAuthors: ['秋永'],
+  // 残業時間の集計（月次・年次・KPI の合計／平均／グラフ）から外す担当者の初期値。
+  // 実際の対象者は管理タブ「残業集計の対象者」で選び、Firebase マスタに保存される
+  otExcludeAuthors: ['秋永'],
   folioRoundForce: { id: '2026-11-round-off', on: false },
   inputFxForce: { id: '2026-10-mega', on: true, mode: 'mega', sound: true },
 

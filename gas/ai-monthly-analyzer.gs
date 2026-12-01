@@ -321,10 +321,10 @@ var AUTO_HOUR = 6;
 
 // 日報アプリの index.html から取り出す宣言（関数・定数）
 var APP_CORE_NAMES = [
-  'pad', '_hmToMin', 'DEPARTMENT_CONFIG', 'JP_HOLIDAYS', 'todayStr', 'periodOfDate', 'kpiPeriodDates', 'getPeriodDates',
+  'pad', 'ymdLocal', '_hmToMin', 'DEPARTMENT_CONFIG', 'JP_HOLIDAYS', 'todayStr', 'periodOfDate', 'kpiPeriodDates', 'getPeriodDates',
   'isHoliday', 'getLunchBreak', '_calcFromLeaveCache', 'calcFromLeave', 'normalizeRows', 'eachDateInRange', '_authorsLast',
   '_otByAuthor', '_scaledRows', '_effStats', '_kpiHoursOf', '_kpiOtOf', '_kpiBreakdown', '_kpiWorkdays', '_kpiJudge',
-  '_normKpis', '_kpiHoursItems', '_kpiOtItem', 'getCurrentFiscalYear', 'getFiscalPeriods', 'fiscalKi', '_fiscalYearOf',
+  '_normKpis', '_kpiHoursItems', '_kpiOtItem', '_kpiAuthors', '_kpiOtByAuthor', 'getCurrentFiscalYear', 'getFiscalPeriods', 'fiscalKi', '_fiscalYearOf',
   '_aiR', '_aiHash', '_aiSubs', 'buildAiPayload', '_aiYearPayload', '_aiKpiPayload'
 ];
 
@@ -377,10 +377,10 @@ function loadAppCore_() {
   var src = [
     'var window = {}, document = undefined, localStorage = undefined;',
     cfg,
-    'var SUB_MAP = {}, CATS = [], CAT_LABEL = {}, CAT_COLOR = {}, KPIS = [], _kpiCtx = null, _aiState = null, _entryCtx = null, currentDate = "";',
+    'var SUB_MAP = {}, CATS = [], CAT_LABEL = {}, CAT_COLOR = {}, KPIS = [], OT_EXCLUDE = ((window.DEPARTMENT_CONFIG_OVERRIDE || {}).otExcludeAuthors || []), _kpiCtx = null, _aiState = null, _entryCtx = null, currentDate = "";',
     decls.join('\n\n'),
     'return {',
-    '  set: function (k, v) { switch (k) { case "CATS": CATS = v; break; case "KPIS": KPIS = v; break; case "_kpiCtx": _kpiCtx = v; break; case "_aiState": _aiState = v; break; case "_entryCtx": _entryCtx = v; break; case "currentDate": currentDate = v; break; } },',
+    '  set: function (k, v) { switch (k) { case "CATS": CATS = v; break; case "KPIS": KPIS = v; break; case "OT_EXCLUDE": OT_EXCLUDE = v; break; case "_kpiCtx": _kpiCtx = v; break; case "_aiState": _aiState = v; break; case "_entryCtx": _entryCtx = v; break; case "currentDate": currentDate = v; break; } },',
     '  get KPIS() { return KPIS; }, get CATS() { return CATS; },',
     '  SUB_MAP: SUB_MAP, CAT_LABEL: CAT_LABEL, CAT_COLOR: CAT_COLOR, DEPARTMENT_CONFIG: DEPARTMENT_CONFIG,',
     '  ' + APP_CORE_NAMES.filter(function (n) { return n !== 'DEPARTMENT_CONFIG'; }).map(function (n) { return n + ': ' + n; }).join(', '),
@@ -457,6 +457,7 @@ function applyMaster_(core, master) {
     });
   });
   core.set('KPIS', core._normKpis(Array.isArray(master.kpis) ? master.kpis : null));
+  if (Array.isArray(master.otExclude)) core.set('OT_EXCLUDE', master.otExclude);   // 残業集計の対象者（管理タブの設定）
 }
 
 // 日報アプリの「入力状況」と同じ判定で、未入力日数と稼働日を出す
@@ -506,7 +507,9 @@ function kpiPayload_(core, docs, fy) {
   var data = periods.map(function (x, i) { return i <= lastIdx ? rangeData_(core, docs, ranges[i].startDate, ranges[i].endDate) : null; });
   var wd = curIdx >= 0 && data[curIdx] ? core._kpiWorkdays(data[curIdx], ranges[curIdx].startDate, ranges[curIdx].endDate) : null;
   var proj = wd && wd.elapsed > 0 && wd.total > wd.elapsed ? wd.total / wd.elapsed : 1;
-  core.set('_kpiCtx', {fy: fy, periods: periods, ranges: ranges, curIdx: curIdx, lastIdx: lastIdx, data: data, proj: proj});
+  // 残業時間 KPI も工数と同じ月期で数える（締めの切替ボタンのある部署は、画面の既定と同じ）
+  core.set('_kpiCtx', {fy: fy, periods: periods, ranges: ranges, curIdx: curIdx, lastIdx: lastIdx, data: data, proj: proj,
+    otRanges: ranges, otData: data, otCurIdx: curIdx, otLastIdx: lastIdx, otProj: proj});
   var p = core._aiKpiPayload();
   return p ? {key: 'kpi_' + fy, payload: p} : null;
 }
